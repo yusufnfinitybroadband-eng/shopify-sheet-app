@@ -1,0 +1,11 @@
+{
+  "name": "shopify-sheet-app",
+  "version": "1.0.0",
+  "main": "index.js",
+  "type": "module",
+  "dependencies": {
+    "express": "^4.18.2",
+    "raw-body": "^2.5.2",
+    "googleapis": "^105.0.0"
+  }
+}

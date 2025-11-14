@@ -1,0 +1,119 @@
+import express from "express";
+import getRawBody from "raw-body";
+import crypto from "crypto";
+import { google } from "googleapis";
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// ENV variables (Railway/Render में set होंगे)
+const SHOPIFY_SECRET = process.env.SHOPIFY_SECRET;
+const SHEET_ID = process.env.SHEET_ID;
+const GOOGLE_CREDS = JSON.parse(process.env.GOOGLE_CREDS);
+
+app.use(async (req, res, next) => {
+  try {
+    req.rawBody = await getRawBody(req);
+    req.body = JSON.parse(req.rawBody.toString() || "{}");
+    next();
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Verify Shopify HMAC
+function verifyHmac(req) {
+  const hmacHeader = req.headers["x-shopify-hmac-sha256"];
+  const digest = crypto
+    .createHmac("sha256", SHOPIFY_SECRET)
+    .update(req.rawBody)
+    .digest("base64");
+
+  return digest === hmacHeader;
+}
+
+// Google Sheets Auth
+async function getSheets() {
+  const auth = new google.auth.GoogleAuth({
+    credentials: GOOGLE_CREDS,
+    scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+  });
+
+  return google.sheets({ version: "v4", auth });
+}
+
+async function findRow(sheets, orderName) {
+  const colA = await sheets.spreadsheets.values.get({
+    spreadsheetId: SHEET_ID,
+    range: "Fulfilled Status!A2:A5000",
+  });
+
+  const rows = colA.data.values || [];
+
+  for (let i = 0; i < rows.length; i++) {
+    if (String(rows[i][0]) === String(orderName)) {
+      return i + 2;
+    }
+  }
+  return null;
+}
+
+app.post("/webhook", async (req, res) => {
+  try {
+    if (!verifyHmac(req)) return res.status(403).send("Invalid HMAC");
+
+    const data = req.body;
+    const sheets = await getSheets();
+
+    const order = data;
+    const orderName = order.name.replace("#", "");
+
+    const customer = order.shipping_address || {};
+    const line = order.line_items?.[0] || {};
+
+    const rowData = [
+      orderName,
+      order.fulfillment_status || "",
+      order.total_price || "",
+      order.fulfillments?.[0]?.tracking_number || "",
+      `${customer.first_name || ""} ${customer.last_name || ""}`.trim(),
+      customer.phone || "",
+      `${customer.address1 || ""}, ${customer.address2 || ""}`,
+      customer.city || "",
+      customer.zip || "",
+      customer.province || "",
+      line.title || "",
+      line.sku || "",
+      line.quantity || "",
+      order.tags || "",
+      order.created_at || "",
+      order.fulfillments?.[0]?.created_at || "",
+      order.financial_status || ""
+    ];
+
+    const row = await findRow(sheets, orderName);
+
+    if (row) {
+      await sheets.spreadsheets.values.update({
+        spreadsheetId: SHEET_ID,
+        range: `Fulfilled Status!A${row}:Q${row}`,
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [rowData] },
+      });
+    } else {
+      await sheets.spreadsheets.values.append({
+        spreadsheetId: SHEET_ID,
+        range: "Fulfilled Status!A2",
+        valueInputOption: "USER_ENTERED",
+        requestBody: { values: [rowData] },
+      });
+    }
+
+    res.send("OK");
+  } catch (e) {
+    console.error(e);
+    res.status(500).send("Error");
+  }
+});
+
+app.listen(PORT, () => console.log("Running on PORT", PORT));
